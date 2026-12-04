@@ -11,10 +11,12 @@ on:
 
 permissions:
   contents: read
+  pages: write
+  id-token: write
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: pages
+  cancel-in-progress: false
 
 jobs:
   verify:
@@ -55,40 +57,26 @@ jobs:
           curl -fsS http://127.0.0.1:3000/api/health
           curl -fsS "http://127.0.0.1:3000/socket.io/?EIO=4&transport=polling" | grep -q '"sid"'
 
-      - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+      - name: Setup GitHub Pages
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+        uses: actions/configure-pages@v5
+
+      - name: Upload GitHub Pages artifact
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-pages-artifact@v3
         with:
-          name: blindrank-dist
-          path: dist/
-          retention-days: 7
+          path: ./dist
 
   deploy:
-    name: Deploy to Cloud Run
+    name: Deploy to GitHub Pages
     needs: verify
-    if: >-
-      (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') &&
-      vars.GCP_PROJECT_ID != ''
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Authenticate to Google Cloud
-        uses: google-github-actions/auth@v2
-        with:
-          credentials_json: ${{ secrets.GCP_SA_KEY }}
-
-      - name: Set up Cloud SDK
-        uses: google-github-actions/setup-gcloud@v2
-
-      - name: Deploy source to Cloud Run
-        run: |
-          gcloud run deploy "${{ vars.CLOUD_RUN_SERVICE || 'blindrank' }}" \
-            --source . \
-            --project "${{ vars.GCP_PROJECT_ID }}" \
-            --region "${{ vars.GCP_REGION || 'us-central1' }}" \
-            --allow-unauthenticated \
-            --session-affinity \
-            --port 3000 \
-            --set-env-vars NODE_ENV=production
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

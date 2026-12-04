@@ -5,7 +5,6 @@ import {
   type Deck,
   type PublicRoomState,
   type RoomSettings,
-  type SocketResponse,
 } from './shared/types.ts';
 import {
   getOrCreateSessionToken,
@@ -14,7 +13,7 @@ import {
   saveCustomDecks,
   savePlayerName,
 } from './utils/deckStorage.ts';
-import { getSocket } from './utils/socketClient.ts';
+import { roomTransport } from './utils/roomTransport.ts';
 import { soundFX } from './utils/sound.ts';
 import { type AppTab, TopBar } from './components/TopBar.tsx';
 import { HomeView } from './components/HomeView.tsx';
@@ -46,16 +45,10 @@ export default function App() {
   const [muted, setMuted] = useState<boolean>(() => soundFX.isMuted());
 
   const sessionTokenRef = useRef<string>(getOrCreateSessionToken());
-  const activeRoomCodeRef = useRef<string | null>(null);
   const lastPhaseRef = useRef<string | null>(null);
   const lastPromptIdRef = useRef<string | null>(null);
-  const playerNameRef = useRef<string>(playerName);
   const isChatOpenRef = useRef<boolean>(isChatOpen);
   const myPlayerIdRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    playerNameRef.current = playerName;
-  }, [playerName]);
 
   useEffect(() => {
     isChatOpenRef.current = isChatOpen;
@@ -65,95 +58,75 @@ export default function App() {
   }, [isChatOpen]);
 
   useEffect(() => {
-    activeRoomCodeRef.current = roomState?.code ?? null;
     myPlayerIdRef.current = roomState?.myPlayerId ?? null;
-  }, [roomState?.code, roomState?.myPlayerId]);
+  }, [roomState?.myPlayerId]);
 
-  // Socket.IO lifecycle, live chat & reconnection
+  const updateUrlRoomParam = useCallback((code: string | null) => {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    if (code) {
+      url.searchParams.set('room', code);
+    } else {
+      url.searchParams.delete('room');
+    }
+    window.history.replaceState({}, '', url.toString());
+  }, []);
+
+  // Room transport lifecycle (Socket.IO when server is available, WebRTC P2P on static hosting)
   useEffect(() => {
-    const socket = getSocket();
-
-    const handleRoomState = (nextState: PublicRoomState) => {
-      if (lastPhaseRef.current && lastPhaseRef.current !== nextState.phase) {
-        if (nextState.phase === 'VOTING' || nextState.phase === 'RESULTS') {
-          soundFX.playReveal();
-        } else if (nextState.phase === 'PLAYING') {
-          soundFX.playDeal();
-        }
-      }
-
-      const incomingPromptId = nextState.currentPrompt?.id ?? null;
-      if (
-        nextState.phase === 'PLAYING' &&
-        incomingPromptId &&
-        incomingPromptId !== lastPromptIdRef.current
-      ) {
-        soundFX.playDeal();
-      }
-
-      lastPromptIdRef.current = incomingPromptId;
-      lastPhaseRef.current = nextState.phase;
-      setRoomState(nextState);
-      setErrorMessage(null);
-    };
-
-    const handleChatMessage = (message: ChatMessage) => {
-      setRoomState((prev) => {
-        if (!prev) return prev;
-        if (prev.chatMessages.some((m) => m.id === message.id)) {
-          return prev;
-        }
-        return {
-          ...prev,
-          chatMessages: [...prev.chatMessages, message].slice(-100),
-        };
-      });
-
-      if (!isChatOpenRef.current && message.playerId !== myPlayerIdRef.current) {
-        setUnreadChatCount((c) => c + 1);
-      }
-    };
-
-    const handleKicked = (payload: { message?: string }) => {
-      setRoomState(null);
-      setIsChatOpen(false);
-      setUnreadChatCount(0);
-      activeRoomCodeRef.current = null;
-      lastPhaseRef.current = null;
-      lastPromptIdRef.current = null;
-      setErrorMessage(payload?.message || 'You were removed from the room.');
-    };
-
-    const handleReconnect = () => {
-      const code = activeRoomCodeRef.current;
-      if (!code) return;
-      socket.emit(
-        'room:join',
-        {
-          code,
-          playerName: playerNameRef.current.trim() || 'Player',
-          sessionToken: sessionTokenRef.current,
-        },
-        (res: SocketResponse<PublicRoomState>) => {
-          if (res?.ok && res.data) {
-            setRoomState(res.data);
+    const unsubscribe = roomTransport.subscribe({
+      onRoomState: (nextState: PublicRoomState) => {
+        if (lastPhaseRef.current && lastPhaseRef.current !== nextState.phase) {
+          if (nextState.phase === 'VOTING' || nextState.phase === 'RESULTS') {
+            soundFX.playReveal();
+          } else if (nextState.phase === 'PLAYING') {
+            soundFX.playDeal();
           }
         }
-      );
-    };
 
-    socket.on('room:state', handleRoomState);
-    socket.on('chat:message', handleChatMessage);
-    socket.on('room:kicked', handleKicked);
-    socket.on('connect', handleReconnect);
+        const incomingPromptId = nextState.currentPrompt?.id ?? null;
+        if (
+          nextState.phase === 'PLAYING' &&
+          incomingPromptId &&
+          incomingPromptId !== lastPromptIdRef.current
+        ) {
+          soundFX.playDeal();
+        }
 
-    return () => {
-      socket.off('room:state', handleRoomState);
-      socket.off('chat:message', handleChatMessage);
-      socket.off('room:kicked', handleKicked);
-      socket.off('connect', handleReconnect);
-    };
-  }, []);
+        lastPromptIdRef.current = incomingPromptId;
+        lastPhaseRef.current = nextState.phase;
+        setRoomState(nextState);
+        setErrorMessage(null);
+      },
+      onChatMessage: (message: ChatMessage) => {
+        setRoomState((prev) => {
+          if (!prev) return prev;
+          if (prev.chatMessages.some((m) => m.id === message.id)) {
+            return prev;
+          }
+          return {
+            ...prev,
+            chatMessages: [...prev.chatMessages, message].slice(-100),
+          };
+        });
+
+        if (!isChatOpenRef.current && message.playerId !== myPlayerIdRef.current) {
+          setUnreadChatCount((c) => c + 1);
+        }
+      },
+      onKicked: (payload: { message?: string }) => {
+        setRoomState(null);
+        setIsChatOpen(false);
+        setUnreadChatCount(0);
+        lastPhaseRef.current = null;
+        lastPromptIdRef.current = null;
+        updateUrlRoomParam(null);
+        setErrorMessage(payload?.message || 'You were removed from the room.');
+      },
+    });
+
+    return unsubscribe;
+  }, [updateUrlRoomParam]);
 
   const handleChangePlayerName = (next: string) => {
     setPlayerName(next);
@@ -166,18 +139,7 @@ export default function App() {
     soundFX.setMuted(next);
   };
 
-  const updateUrlRoomParam = (code: string | null) => {
-    if (typeof window === 'undefined') return;
-    const url = new URL(window.location.href);
-    if (code) {
-      url.searchParams.set('room', code);
-    } else {
-      url.searchParams.delete('room');
-    }
-    window.history.replaceState({}, '', url.toString());
-  };
-
-  const handleHostRoom = () => {
+  const handleHostRoom = async () => {
     const cleanName = playerName.trim();
     if (!cleanName) {
       setErrorMessage('Enter your display name to open a multiplayer room.');
@@ -190,33 +152,29 @@ export default function App() {
     setIsBusy(true);
     setErrorMessage(null);
 
-    const socket = getSocket();
-    socket.emit(
-      'room:create',
-      {
-        playerName: cleanName,
-        sessionToken: sessionTokenRef.current,
-        deck: attachedDeck,
-        settings: DEFAULT_ROOM_SETTINGS,
-      },
-      (res: SocketResponse<PublicRoomState>) => {
-        setIsBusy(false);
-        if (!res?.ok || !res.data) {
-          setErrorMessage(res?.error || 'Could not create room. Please try again.');
-          return;
-        }
-        lastPhaseRef.current = res.data.phase;
-        lastPromptIdRef.current = res.data.currentPrompt?.id ?? null;
-        setRoomState(res.data);
-        setUnreadChatCount(0);
-        setActiveTab('play');
-        updateUrlRoomParam(res.data.code);
-        soundFX.playDeal();
-      }
-    );
+    const res = await roomTransport.createRoom({
+      playerName: cleanName,
+      sessionToken: sessionTokenRef.current,
+      deck: attachedDeck,
+      settings: DEFAULT_ROOM_SETTINGS,
+    });
+
+    setIsBusy(false);
+    if (!res?.ok || !res.data) {
+      setErrorMessage(res?.error || 'Could not create room. Please try again.');
+      return;
+    }
+
+    lastPhaseRef.current = res.data.phase;
+    lastPromptIdRef.current = res.data.currentPrompt?.id ?? null;
+    setRoomState(res.data);
+    setUnreadChatCount(0);
+    setActiveTab('play');
+    updateUrlRoomParam(res.data.code);
+    soundFX.playDeal();
   };
 
-  const handleJoinRoom = (code: string) => {
+  const handleJoinRoom = async (code: string) => {
     const cleanName = playerName.trim();
     const cleanCode = code.trim().toUpperCase();
     if (!cleanName) {
@@ -230,166 +188,135 @@ export default function App() {
 
     setIsBusy(true);
     setErrorMessage(null);
-    const socket = getSocket();
-    socket.emit(
-      'room:join',
-      {
-        code: cleanCode,
-        playerName: cleanName,
-        sessionToken: sessionTokenRef.current,
-      },
-      (res: SocketResponse<PublicRoomState>) => {
-        setIsBusy(false);
-        if (!res?.ok || !res.data) {
-          setErrorMessage(res?.error || 'Unable to join that room.');
-          return;
-        }
-        lastPhaseRef.current = res.data.phase;
-        lastPromptIdRef.current = res.data.currentPrompt?.id ?? null;
-        setRoomState(res.data);
-        setUnreadChatCount(0);
-        setActiveTab('play');
-        updateUrlRoomParam(res.data.code);
-        soundFX.playDeal();
-      }
-    );
+
+    const res = await roomTransport.joinRoom({
+      code: cleanCode,
+      playerName: cleanName,
+      sessionToken: sessionTokenRef.current,
+    });
+
+    setIsBusy(false);
+    if (!res?.ok || !res.data) {
+      setErrorMessage(res?.error || 'Unable to join that room.');
+      return;
+    }
+
+    lastPhaseRef.current = res.data.phase;
+    lastPromptIdRef.current = res.data.currentPrompt?.id ?? null;
+    setRoomState(res.data);
+    setUnreadChatCount(0);
+    setActiveTab('play');
+    updateUrlRoomParam(res.data.code);
+    soundFX.playDeal();
   };
 
-  const handleLeaveRoom = () => {
-    const socket = getSocket();
-    socket.emit('room:leave', () => {
-      setRoomState(null);
-      setIsChatOpen(false);
-      setUnreadChatCount(0);
-      lastPhaseRef.current = null;
-      lastPromptIdRef.current = null;
-      setErrorMessage(null);
-      updateUrlRoomParam(null);
-    });
+  const handleLeaveRoom = async () => {
+    await roomTransport.leaveRoom();
+    setRoomState(null);
+    setIsChatOpen(false);
+    setUnreadChatCount(0);
+    lastPhaseRef.current = null;
+    lastPromptIdRef.current = null;
+    setErrorMessage(null);
+    updateUrlRoomParam(null);
   };
 
   const handleSetPromptGiver = (targetPlayerId: string) => {
-    const socket = getSocket();
-    socket.emit('room:setPromptGiver', { targetPlayerId }, (res: SocketResponse) => {
+    void roomTransport.setPromptGiver(targetPlayerId).then((res) => {
       if (!res?.ok && res?.error) setErrorMessage(res.error);
     });
   };
 
   const handleUpdateSettings = useCallback((partial: Partial<RoomSettings>) => {
-    const socket = getSocket();
-    socket.emit('room:updateSettings', { settings: partial }, (res: SocketResponse) => {
+    void roomTransport.updateSettings(partial).then((res) => {
       if (!res?.ok && res?.error) setErrorMessage(res.error);
     });
   }, []);
 
   const handleSelectRoomDeck = (deck: Deck | null) => {
-    const socket = getSocket();
-    socket.emit('room:selectDeck', { deck }, (res: SocketResponse) => {
+    void roomTransport.selectDeck(deck).then((res) => {
       if (!res?.ok && res?.error) setErrorMessage(res.error);
     });
   };
 
   const handleKickPlayer = (targetPlayerId: string) => {
-    const socket = getSocket();
-    socket.emit('room:kickPlayer', { targetPlayerId }, (res: SocketResponse) => {
+    void roomTransport.kickPlayer(targetPlayerId).then((res) => {
       if (!res?.ok && res?.error) setErrorMessage(res.error);
     });
   };
 
   const handleStartGame = () => {
-    const socket = getSocket();
-    socket.emit('game:start', (res: SocketResponse) => {
+    void roomTransport.startGame().then((res) => {
       if (!res?.ok && res?.error) setErrorMessage(res.error);
     });
   };
 
   const handleSendPrompt = useCallback(
-    (payload: { label: string; subtitle?: string; emoji?: string; imageUrl?: string }) => {
-      return new Promise<boolean>((resolve) => {
-        const socket = getSocket();
-        socket.emit('game:sendPrompt', payload, (res: SocketResponse) => {
-          if (!res?.ok) {
-            setErrorMessage(res?.error || 'Could not send prompt.');
-            resolve(false);
-            return;
-          }
-          setErrorMessage(null);
-          resolve(true);
-        });
-      });
+    async (payload: { label: string; subtitle?: string; emoji?: string; imageUrl?: string }) => {
+      const res = await roomTransport.sendPrompt(payload);
+      if (!res?.ok) {
+        setErrorMessage(res?.error || 'Could not send prompt.');
+        return false;
+      }
+      setErrorMessage(null);
+      return true;
     },
     []
   );
 
-  const handleSendChatMessage = useCallback((text: string) => {
-    return new Promise<boolean>((resolve) => {
-      const socket = getSocket();
-      socket.emit('chat:send', { text }, (res: SocketResponse<ChatMessage>) => {
-        if (!res?.ok) {
-          resolve(false);
-          return;
-        }
-        resolve(true);
-      });
-    });
+  const handleSendChatMessage = useCallback(async (text: string) => {
+    const res = await roomTransport.sendChat(text);
+    return Boolean(res?.ok);
   }, []);
 
   const handlePlaceCard = useCallback((slotIndex: number) => {
-    const socket = getSocket();
     soundFX.playPlace(slotIndex);
-    socket.emit('game:placeCard', { slotIndex }, (res: SocketResponse) => {
+    void roomTransport.placeCard(slotIndex).then((res) => {
       if (!res?.ok && res?.error) setErrorMessage(res.error);
     });
   }, []);
 
   const handleSkipCard = useCallback(() => {
-    const socket = getSocket();
     soundFX.playLifeline();
-    socket.emit('game:skipCard', (res: SocketResponse) => {
+    void roomTransport.skipCard().then((res) => {
       if (!res?.ok && res?.error) setErrorMessage(res.error);
     });
   }, []);
 
   const handleSwapSlots = useCallback((indexA: number, indexB: number) => {
-    const socket = getSocket();
     soundFX.playLifeline();
-    socket.emit('game:swapSlots', { indexA, indexB }, (res: SocketResponse) => {
+    void roomTransport.swapSlots(indexA, indexB).then((res) => {
       if (!res?.ok && res?.error) setErrorMessage(res.error);
     });
   }, []);
 
   const handleForceReveal = () => {
-    const socket = getSocket();
-    socket.emit('game:forceReveal', (res: SocketResponse) => {
+    void roomTransport.forceReveal().then((res) => {
       if (!res?.ok && res?.error) setErrorMessage(res.error);
     });
   };
 
   const handleCastVote = (targetPlayerId: string) => {
-    const socket = getSocket();
     soundFX.playVote();
-    socket.emit('vote:cast', { targetPlayerId }, (res: SocketResponse) => {
+    void roomTransport.castVote(targetPlayerId).then((res) => {
       if (!res?.ok && res?.error) setErrorMessage(res.error);
     });
   };
 
   const handleFinalizeVoting = () => {
-    const socket = getSocket();
-    socket.emit('vote:finalize', (res: SocketResponse) => {
+    void roomTransport.finalizeVoting().then((res) => {
       if (!res?.ok && res?.error) setErrorMessage(res.error);
     });
   };
 
   const handlePlayAgain = () => {
-    const socket = getSocket();
-    socket.emit('game:playAgain', (res: SocketResponse) => {
+    void roomTransport.playAgain().then((res) => {
       if (!res?.ok && res?.error) setErrorMessage(res.error);
     });
   };
 
   const handleReturnToLobby = () => {
-    const socket = getSocket();
-    socket.emit('game:returnToLobby', (res: SocketResponse) => {
+    void roomTransport.returnToLobby().then((res) => {
       if (!res?.ok && res?.error) setErrorMessage(res.error);
     });
   };
