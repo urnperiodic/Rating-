@@ -46,7 +46,7 @@ jobs:
           trap "kill $SERVER_PID 2>/dev/null || true" EXIT
 
           for i in $(seq 1 15); do
-            if curl -fsS http://127.0.0.1:3000/api/health > /dev/null; then
+            if curl -fsS http://127.0.0.1:3000/api/health > /dev/null 2>&1; then
               break
             fi
             sleep 1
