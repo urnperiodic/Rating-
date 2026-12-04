@@ -1,0 +1,50 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-table-bg: #F3F4F2;
+  --color-table-felt: #EAECE8;
+  --color-table-surface: #FFFFFF;
+  --color-table-border: #D8DDD6;
+  --color-table-ink: #18201C;
+  --color-table-muted: #56635C;
+  --color-forest: #1B4D3E;
+  --color-forest-hover: #143B2F;
+  --color-forest-tint: #E7F0EC;
+  --color-brass: #B07D2B;
+  --color-brass-tint: #F7F1E3;
+  --color-crimson: #B83B32;
+  --color-crimson-tint: #FCECEB;
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--color-table-bg);
+    color: var(--color-table-ink);
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.card-table-grid {
+  background-image: radial-gradient(rgba(27, 77, 62, 0.08) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

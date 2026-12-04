@@ -1,0 +1,6 @@
+{
+  "name": "BlindRank",
+  "description": "Real-time multiplayer blind ranking card game with customizable rules, custom text and image decks, JSON deck sharing, and side-by-side room voting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
