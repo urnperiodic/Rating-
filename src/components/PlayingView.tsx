@@ -3,6 +3,8 @@ import {
   ArrowLeftRight,
   CheckCircle2,
   Clock,
+  Eye,
+  EyeOff,
   FastForward,
   Hourglass,
   ImagePlus,
@@ -15,9 +17,33 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import type { DeckItem, PublicRoomState } from '../shared/types.ts';
+import type { DeckItem, LiveRankerBoard, PublicRoomState } from '../shared/types.ts';
 import { compressImageFile } from '../utils/deckStorage.ts';
 import { CardImage } from './CardImage.tsx';
+
+type CardRankStatus =
+  | { kind: 'ranked'; rank: number }
+  | { kind: 'skipped' }
+  | { kind: 'choosing' }
+  | { kind: 'none' };
+
+function getRankerStatusForCard(
+  board: LiveRankerBoard,
+  cardId: string,
+  currentPromptId: string | null
+): CardRankStatus {
+  const idx = board.slots.findIndex((slot) => slot?.id === cardId);
+  if (idx !== -1) {
+    return { kind: 'ranked', rank: idx + 1 };
+  }
+  if (board.skippedCardIds.includes(cardId)) {
+    return { kind: 'skipped' };
+  }
+  if (currentPromptId === cardId && board.awaitingCurrentPrompt && !board.finished) {
+    return { kind: 'choosing' };
+  }
+  return { kind: 'none' };
+}
 
 interface PlayingViewProps {
   room: PublicRoomState;
@@ -65,6 +91,7 @@ export function PlayingView({
   const [uploadingImage, setUploadingImage] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [showHostLiveBoards, setShowHostLiveBoards] = useState(true);
 
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const promptInputRef = useRef<HTMLInputElement | null>(null);
@@ -72,6 +99,7 @@ export function PlayingView({
   const me = room.players.find((p) => p.id === room.myPlayerId);
   const promptGiver = room.players.find((p) => p.id === room.promptGiverId);
   const rankers = room.players.filter((p) => !p.isPromptGiver);
+  const liveBoards = room.privateView.liveRankerBoards ?? [];
 
   const isHost = room.myPlayerId === room.hostId;
   const isPromptGiver = room.myPlayerId === room.promptGiverId;
@@ -84,6 +112,7 @@ export function PlayingView({
   const canSkip = !isPromptGiver && !isFinished && Boolean(activeCard) && (me?.skipsLeft ?? 0) > 0;
   const canSwap = !isPromptGiver && (me?.swapsLeft ?? 0) > 0 && filledCount >= 2;
   const topicText = room.settings.topic.trim();
+  const otherRankerBoards = liveBoards.filter((b) => b.playerId !== room.myPlayerId);
 
   useEffect(() => {
     if (isPromptGiver && room.canSendNextPrompt) {
@@ -473,26 +502,71 @@ export function PlayingView({
                   )}
                 </form>
 
-                {!room.canSendNextPrompt && room.currentPrompt && (
-                  <div className="mt-4 flex items-center gap-3.5 rounded-xl border border-[#1B4D3E]/25 bg-[#E7F0EC]/45 p-3.5">
-                    <CardImage
-                      src={room.currentPrompt.imageUrl}
-                      alt={room.currentPrompt.label}
-                      emoji={room.currentPrompt.emoji}
-                      compact
-                      className="h-12 w-12 shrink-0 rounded-lg"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-medium text-[#1B4D3E]">Currently on the table</p>
-                      <p className="truncate font-display text-base font-bold text-[#18201C]">
-                        {room.currentPrompt.label}
-                      </p>
-                      {room.currentPrompt.subtitle && (
-                        <p className="truncate text-xs text-[#56635C]">
-                          {room.currentPrompt.subtitle}
+                {room.currentPrompt && (
+                  <div className="mt-4 rounded-xl border border-[#1B4D3E]/25 bg-[#E7F0EC]/45 p-3.5">
+                    <div className="flex items-center gap-3.5">
+                      <CardImage
+                        src={room.currentPrompt.imageUrl}
+                        alt={room.currentPrompt.label}
+                        emoji={room.currentPrompt.emoji}
+                        compact
+                        className="h-12 w-12 shrink-0 rounded-lg"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-medium text-[#1B4D3E]">
+                          {room.canSendNextPrompt
+                            ? `Prompt #${room.promptNumber} ranked`
+                            : `Currently on the table · Prompt #${room.promptNumber}`}
                         </p>
-                      )}
+                        <p className="truncate font-display text-base font-bold text-[#18201C]">
+                          {room.currentPrompt.label}
+                        </p>
+                        {room.currentPrompt.subtitle && (
+                          <p className="truncate text-xs text-[#56635C]">
+                            {room.currentPrompt.subtitle}
+                          </p>
+                        )}
+                      </div>
                     </div>
+
+                    {liveBoards.length > 0 && (
+                      <div className="mt-3 flex flex-wrap gap-2 border-t border-[#1B4D3E]/15 pt-3">
+                        {liveBoards.map((board) => {
+                          const status = getRankerStatusForCard(
+                            board,
+                            room.currentPrompt!.id,
+                            room.currentPrompt!.id
+                          );
+                          return (
+                            <div
+                              key={board.playerId}
+                              className="inline-flex items-center gap-2 rounded-lg border border-[#D8DDD6] bg-white px-2.5 py-1.5 text-xs"
+                            >
+                              <span className="font-semibold text-[#18201C]">
+                                {board.playerName}
+                              </span>
+                              {status.kind === 'ranked' ? (
+                                <span
+                                  className={`rounded px-1.5 py-0.5 font-mono text-xs font-bold tabular-nums ${
+                                    status.rank === 1
+                                      ? 'bg-[#F7F1E3] text-[#9A6A1D]'
+                                      : 'bg-[#E7F0EC] text-[#1B4D3E]'
+                                  }`}
+                                >
+                                  #{status.rank}
+                                </span>
+                              ) : status.kind === 'skipped' ? (
+                                <span className="font-medium text-[#7B8780]">Skipped</span>
+                              ) : status.kind === 'choosing' ? (
+                                <span className="font-medium text-[#56635C]">Choosing...</span>
+                              ) : (
+                                <span className="text-[#7B8780]">—</span>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -548,30 +622,88 @@ export function PlayingView({
 
           <div className="space-y-6 lg:col-span-5">
             <section className="rounded-2xl border border-[#D8DDD6] bg-white p-5 sm:p-6">
-              <h2 className="font-display text-lg font-bold text-[#18201C]">Live Ranker Status</h2>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-display text-lg font-bold text-[#18201C]">
+                  Live Ranker Boards
+                </h2>
+                <span className="inline-flex items-center gap-1 text-xs font-medium text-[#1B4D3E]">
+                  <Eye className="h-3.5 w-3.5" />
+                  Live
+                </span>
+              </div>
               <p className="mt-0.5 text-xs text-[#56635C]">
-                Boards stay secret until everyone fills all {room.settings.slotCount} slots.
+                You can watch every placement live. Rankers still cannot see each other&apos;s
+                boards until reveal.
               </p>
 
-              <ul className="mt-4 divide-y divide-[#EAECE8] border-y border-[#EAECE8]">
-                {rankers.map((p) => (
-                  <li key={p.id} className="flex items-center justify-between gap-3 py-3">
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-semibold text-[#18201C]">{p.name}</div>
-                      <div className="text-xs text-[#56635C]">
-                        {p.finished
-                          ? 'Board complete'
-                          : p.awaitingCurrentPrompt
-                          ? 'Choosing a slot now...'
-                          : 'Waiting for your next prompt'}
+              <div className="mt-4 space-y-4">
+                {liveBoards.map((board) => (
+                  <div
+                    key={board.playerId}
+                    className="rounded-xl border border-[#EAECE8] bg-[#F8F9F7] p-3.5"
+                  >
+                    <div className="flex items-center justify-between gap-2 pb-2.5">
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-semibold text-[#18201C]">
+                          {board.playerName}
+                        </div>
+                        <div className="text-xs text-[#56635C]">
+                          {board.finished
+                            ? 'Board complete'
+                            : board.awaitingCurrentPrompt
+                            ? 'Choosing a slot now...'
+                            : 'Waiting for your next prompt'}
+                        </div>
                       </div>
+                      <span className="font-mono text-xs font-semibold text-[#1B4D3E] tabular-nums shrink-0">
+                        {board.placedCount}/{room.settings.slotCount}
+                      </span>
                     </div>
-                    <div className="font-mono text-sm font-semibold text-[#1B4D3E] tabular-nums shrink-0">
-                      {p.placedCount}/{room.settings.slotCount}
-                    </div>
-                  </li>
+
+                    <ol className="space-y-1.5">
+                      {board.slots.map((slotCard, idx) => {
+                        const rank = idx + 1;
+                        const isLatest =
+                          Boolean(slotCard) &&
+                          Boolean(room.currentPrompt) &&
+                          slotCard?.id === room.currentPrompt?.id;
+                        return (
+                          <li
+                            key={rank}
+                            className={`flex items-center gap-2 rounded-lg border px-2 py-1.5 text-xs ${
+                              isLatest
+                                ? 'border-[#1B4D3E]/45 bg-[#E7F0EC]/65'
+                                : slotCard
+                                ? 'border-[#D8DDD6] bg-white'
+                                : 'border-dashed border-[#D8DDD6] bg-white/50'
+                            }`}
+                          >
+                            <span
+                              className={`flex h-6 w-7 shrink-0 items-center justify-center rounded font-mono text-[11px] font-bold tabular-nums ${
+                                rank === 1 && slotCard
+                                  ? 'bg-[#F7F1E3] text-[#9A6A1D]'
+                                  : slotCard
+                                  ? 'bg-[#1B4D3E] text-white'
+                                  : 'bg-[#EAECE8] text-[#7B8780]'
+                              }`}
+                            >
+                              #{rank}
+                            </span>
+                            {slotCard ? (
+                              <span className="min-w-0 flex-1 truncate font-medium text-[#18201C]">
+                                {slotCard.emoji ? `${slotCard.emoji} ` : ''}
+                                {slotCard.label}
+                              </span>
+                            ) : (
+                              <span className="text-[#8B968F]">Open</span>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  </div>
                 ))}
-              </ul>
+              </div>
             </section>
 
             <section className="rounded-2xl border border-[#D8DDD6] bg-white p-5 sm:p-6">
@@ -593,26 +725,65 @@ export function PlayingView({
                     return (
                       <li
                         key={item.id}
-                        className="flex items-center gap-3 rounded-xl border border-[#EAECE8] bg-[#F8F9F7] p-2.5"
+                        className="rounded-xl border border-[#EAECE8] bg-[#F8F9F7] p-2.5"
                       >
-                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#EAECE8] font-mono text-xs font-semibold text-[#56635C] tabular-nums">
-                          {num}
-                        </span>
-                        <CardImage
-                          src={item.imageUrl}
-                          alt={item.label}
-                          emoji={item.emoji}
-                          compact
-                          className="h-8 w-8 shrink-0 rounded-md"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-sm font-semibold text-[#18201C]">
-                            {item.label}
+                        <div className="flex items-center gap-3">
+                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#EAECE8] font-mono text-xs font-semibold text-[#56635C] tabular-nums">
+                            {num}
+                          </span>
+                          <CardImage
+                            src={item.imageUrl}
+                            alt={item.label}
+                            emoji={item.emoji}
+                            compact
+                            className="h-8 w-8 shrink-0 rounded-md"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-sm font-semibold text-[#18201C]">
+                              {item.label}
+                            </div>
+                            {item.subtitle && (
+                              <div className="truncate text-xs text-[#56635C]">{item.subtitle}</div>
+                            )}
                           </div>
-                          {item.subtitle && (
-                            <div className="truncate text-xs text-[#56635C]">{item.subtitle}</div>
-                          )}
                         </div>
+
+                        {liveBoards.length > 0 && (
+                          <div className="mt-2 flex flex-wrap gap-1.5 border-t border-[#EAECE8] pt-2 pl-10">
+                            {liveBoards.map((board) => {
+                              const status = getRankerStatusForCard(
+                                board,
+                                item.id,
+                                room.currentPrompt?.id ?? null
+                              );
+                              return (
+                                <span
+                                  key={board.playerId}
+                                  className="inline-flex items-center gap-1 rounded border border-[#D8DDD6] bg-white px-2 py-0.5 text-[11px]"
+                                >
+                                  <span className="font-medium text-[#56635C]">
+                                    {board.playerName}
+                                  </span>
+                                  {status.kind === 'ranked' ? (
+                                    <span
+                                      className={`font-mono font-bold tabular-nums ${
+                                        status.rank === 1 ? 'text-[#9A6A1D]' : 'text-[#1B4D3E]'
+                                      }`}
+                                    >
+                                      #{status.rank}
+                                    </span>
+                                  ) : status.kind === 'skipped' ? (
+                                    <span className="text-[#7B8780]">Skipped</span>
+                                  ) : status.kind === 'choosing' ? (
+                                    <span className="text-[#56635C]">…</span>
+                                  ) : (
+                                    <span className="text-[#8B968F]">—</span>
+                                  )}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
                       </li>
                     );
                   })}
@@ -867,6 +1038,124 @@ export function PlayingView({
               })}
             </ol>
           </div>
+
+          {isHost && otherRankerBoards.length > 0 && (
+            <section className="rounded-2xl border border-[#D8DDD6] bg-white p-5 sm:p-6 lg:col-span-12">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-lg font-bold text-[#18201C]">
+                    Host Live View — Other Players&apos; Rankings
+                  </h2>
+                  <p className="text-xs text-[#56635C]">
+                    {room.currentPrompt
+                      ? `Latest card: "${room.currentPrompt.label}"`
+                      : 'Updates live as players rank each prompt.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowHostLiveBoards((v) => !v)}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#D8DDD6] bg-[#F8F9F7] px-3 py-1.5 text-xs font-semibold text-[#18201C] hover:border-[#1B4D3E]/50"
+                >
+                  {showHostLiveBoards ? (
+                    <>
+                      <EyeOff className="h-3.5 w-3.5 text-[#56635C]" />
+                      Hide Boards
+                    </>
+                  ) : (
+                    <>
+                      <Eye className="h-3.5 w-3.5 text-[#1B4D3E]" />
+                      Show Boards
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {showHostLiveBoards && (
+                <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {otherRankerBoards.map((board) => {
+                    const currentStatus = room.currentPrompt
+                      ? getRankerStatusForCard(
+                          board,
+                          room.currentPrompt.id,
+                          room.currentPrompt.id
+                        )
+                      : null;
+                    return (
+                      <div
+                        key={board.playerId}
+                        className="rounded-xl border border-[#EAECE8] bg-[#F8F9F7] p-3.5"
+                      >
+                        <div className="flex items-center justify-between gap-2 pb-2.5">
+                          <div className="min-w-0">
+                            <div className="truncate text-sm font-semibold text-[#18201C]">
+                              {board.playerName}
+                            </div>
+                            {currentStatus && room.currentPrompt && (
+                              <div className="text-xs text-[#56635C]">
+                                {currentStatus.kind === 'ranked'
+                                  ? `Ranked latest card #${currentStatus.rank}`
+                                  : currentStatus.kind === 'skipped'
+                                  ? 'Skipped latest card'
+                                  : currentStatus.kind === 'choosing'
+                                  ? 'Choosing slot...'
+                                  : `${board.placedCount}/${room.settings.slotCount} placed`}
+                              </div>
+                            )}
+                          </div>
+                          <span className="font-mono text-xs font-semibold text-[#1B4D3E] tabular-nums shrink-0">
+                            {board.placedCount}/{room.settings.slotCount}
+                          </span>
+                        </div>
+
+                        <ol className="space-y-1.5">
+                          {board.slots.map((slotCard, idx) => {
+                            const rank = idx + 1;
+                            const isLatest =
+                              Boolean(slotCard) &&
+                              Boolean(room.currentPrompt) &&
+                              slotCard?.id === room.currentPrompt?.id;
+                            return (
+                              <li
+                                key={rank}
+                                className={`flex items-center gap-2 rounded-lg border px-2 py-1.5 text-xs ${
+                                  isLatest
+                                    ? 'border-[#1B4D3E]/45 bg-[#E7F0EC]/65'
+                                    : slotCard
+                                    ? 'border-[#D8DDD6] bg-white'
+                                    : 'border-dashed border-[#D8DDD6] bg-white/50'
+                                }`}
+                              >
+                                <span
+                                  className={`flex h-6 w-7 shrink-0 items-center justify-center rounded font-mono text-[11px] font-bold tabular-nums ${
+                                    rank === 1 && slotCard
+                                      ? 'bg-[#F7F1E3] text-[#9A6A1D]'
+                                      : slotCard
+                                      ? 'bg-[#1B4D3E] text-white'
+                                      : 'bg-[#EAECE8] text-[#7B8780]'
+                                  }`}
+                                >
+                                  #{rank}
+                                </span>
+                                {slotCard ? (
+                                  <span className="min-w-0 flex-1 truncate font-medium text-[#18201C]">
+                                    {slotCard.emoji ? `${slotCard.emoji} ` : ''}
+                                    {slotCard.label}
+                                  </span>
+                                ) : (
+                                  <span className="text-[#8B968F]">Open</span>
+                                )}
+                              </li>
+                            );
+                          })}
+                        </ol>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
         </div>
       )}
     </div>

@@ -7,6 +7,7 @@ import {
   type ChatMessage,
   type Deck,
   type DeckItem,
+  type LiveRankerBoard,
   type PublicPlayer,
   type PublicRoomState,
   type RevealedBoard,
@@ -30,6 +31,7 @@ export interface EnginePlayer {
   connected: boolean;
   joinedAt: number;
   slots: Array<DeckItem | null>;
+  skippedCardIds: string[];
   placedCount: number;
   finished: boolean;
   awaitingCurrentPrompt: boolean;
@@ -118,6 +120,7 @@ export class RoomEngine {
       connected: true,
       joinedAt: Date.now(),
       slots: Array.from({ length: settings.slotCount }, () => null),
+      skippedCardIds: [],
       placedCount: 0,
       finished: false,
       awaitingCurrentPrompt: false,
@@ -206,11 +209,24 @@ export class RoomEngine {
       }));
   }
 
+  private buildLiveRankerBoards(): LiveRankerBoard[] {
+    return this.getRankers().map((p) => ({
+      playerId: p.id,
+      playerName: p.name,
+      slots: p.slots,
+      skippedCardIds: p.skippedCardIds,
+      placedCount: p.placedCount,
+      finished: p.finished,
+      awaitingCurrentPrompt: p.awaitingCurrentPrompt,
+    }));
+  }
+
   buildStateForPlayer(playerId: string): PublicRoomState | null {
     const player = this.players.get(playerId);
     if (!player) return null;
 
     const isPromptGiver = player.id === this.promptGiverId;
+    const isHost = player.id === this.hostId;
     const activeCard =
       this.phase === 'PLAYING' && !isPromptGiver && !player.finished && player.awaitingCurrentPrompt
         ? this.currentPrompt
@@ -248,6 +264,10 @@ export class RoomEngine {
         turnDeadline: player.turnDeadline,
         myVoteTargetId: this.votes.get(player.id) ?? null,
         deckSuggestions: isPromptGiver && this.phase === 'PLAYING' && this.deck ? this.deck.items : null,
+        liveRankerBoards:
+          this.phase === 'PLAYING' && (isHost || isPromptGiver)
+            ? this.buildLiveRankerBoards()
+            : null,
       },
     };
   }
@@ -324,6 +344,7 @@ export class RoomEngine {
     for (const player of this.players.values()) {
       const isGiver = player.id === this.promptGiverId;
       player.slots = Array.from({ length: this.settings.slotCount }, () => null);
+      player.skippedCardIds = [];
       player.placedCount = 0;
       player.finished = isGiver;
       player.awaitingCurrentPrompt = false;
@@ -399,6 +420,7 @@ export class RoomEngine {
       connected: true,
       joinedAt: Date.now(),
       slots: Array.from({ length: this.settings.slotCount }, () => null),
+      skippedCardIds: [],
       placedCount: 0,
       finished: false,
       awaitingCurrentPrompt: false,
@@ -670,6 +692,9 @@ export class RoomEngine {
     }
 
     player.skipsLeft -= 1;
+    if (this.currentPrompt) {
+      player.skippedCardIds.push(this.currentPrompt.id);
+    }
     player.awaitingCurrentPrompt = false;
     player.turnDeadline = null;
     this.lastActivityAt = Date.now();
@@ -811,6 +836,7 @@ export class RoomEngine {
         this.players.delete(id);
       } else {
         p.slots = Array.from({ length: this.settings.slotCount }, () => null);
+        p.skippedCardIds = [];
         p.placedCount = 0;
         p.finished = false;
         p.awaitingCurrentPrompt = false;

@@ -12,6 +12,7 @@ import {
   type ChatMessage,
   type Deck,
   type DeckItem,
+  type LiveRankerBoard,
   type PublicPlayer,
   type PublicRoomState,
   type RevealedBoard,
@@ -41,6 +42,7 @@ interface ServerPlayer {
   connected: boolean;
   joinedAt: number;
   slots: Array<DeckItem | null>;
+  skippedCardIds: string[];
   placedCount: number;
   finished: boolean;
   awaitingCurrentPrompt: boolean;
@@ -154,8 +156,21 @@ function buildRevealedBoards(room: ServerRoom): RevealedBoard[] | null {
     }));
 }
 
+function buildLiveRankerBoards(room: ServerRoom): LiveRankerBoard[] {
+  return getRankers(room).map((p) => ({
+    playerId: p.id,
+    playerName: p.name,
+    slots: p.slots,
+    skippedCardIds: p.skippedCardIds,
+    placedCount: p.placedCount,
+    finished: p.finished,
+    awaitingCurrentPrompt: p.awaitingCurrentPrompt,
+  }));
+}
+
 function buildStateForPlayer(room: ServerRoom, player: ServerPlayer): PublicRoomState {
   const isPromptGiver = player.id === room.promptGiverId;
+  const isHost = player.id === room.hostId;
   const activeCard =
     room.phase === 'PLAYING' && !isPromptGiver && !player.finished && player.awaitingCurrentPrompt
       ? room.currentPrompt
@@ -193,6 +208,10 @@ function buildStateForPlayer(room: ServerRoom, player: ServerPlayer): PublicRoom
       turnDeadline: player.turnDeadline,
       myVoteTargetId: room.votes.get(player.id) ?? null,
       deckSuggestions: isPromptGiver && room.phase === 'PLAYING' && room.deck ? room.deck.items : null,
+      liveRankerBoards:
+        room.phase === 'PLAYING' && (isHost || isPromptGiver)
+          ? buildLiveRankerBoards(room)
+          : null,
     },
   };
 }
@@ -276,6 +295,7 @@ function startRound(room: ServerRoom): void {
   for (const player of room.players.values()) {
     const isGiver = player.id === room.promptGiverId;
     player.slots = Array.from({ length: room.settings.slotCount }, () => null);
+    player.skippedCardIds = [];
     player.placedCount = 0;
     player.finished = isGiver;
     player.awaitingCurrentPrompt = false;
@@ -452,6 +472,7 @@ async function bootstrap() {
           connected: true,
           joinedAt: Date.now(),
           slots: Array.from({ length: settings.slotCount }, () => null),
+          skippedCardIds: [],
           placedCount: 0,
           finished: false,
           awaitingCurrentPrompt: false,
@@ -564,6 +585,7 @@ async function bootstrap() {
           connected: true,
           joinedAt: Date.now(),
           slots: Array.from({ length: room.settings.slotCount }, () => null),
+          skippedCardIds: [],
           placedCount: 0,
           finished: false,
           awaitingCurrentPrompt: false,
@@ -874,6 +896,9 @@ async function bootstrap() {
       }
 
       ctx.player.skipsLeft -= 1;
+      if (ctx.room.currentPrompt) {
+        ctx.player.skippedCardIds.push(ctx.room.currentPrompt.id);
+      }
       ctx.player.awaitingCurrentPrompt = false;
       ctx.player.turnDeadline = null;
 
@@ -1045,6 +1070,7 @@ async function bootstrap() {
           ctx.room.players.delete(id);
         } else {
           p.slots = Array.from({ length: ctx.room.settings.slotCount }, () => null);
+          p.skippedCardIds = [];
           p.placedCount = 0;
           p.finished = false;
           p.awaitingCurrentPrompt = false;

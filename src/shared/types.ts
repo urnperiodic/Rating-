@@ -62,12 +62,23 @@ export interface RevealedBoard {
   votedByNames: string[];
 }
 
+export interface LiveRankerBoard {
+  playerId: string;
+  playerName: string;
+  slots: Array<DeckItem | null>;
+  skippedCardIds: string[];
+  placedCount: number;
+  finished: boolean;
+  awaitingCurrentPrompt: boolean;
+}
+
 export interface PlayerPrivateView {
   slots: Array<DeckItem | null>;
   activeCard: DeckItem | null;
   turnDeadline: number | null; // epoch ms if timer is active, null if infinite
   myVoteTargetId: string | null;
   deckSuggestions: DeckItem[] | null; // Only populated for the Prompt Giver during PLAYING when a custom deck is attached
+  liveRankerBoards: LiveRankerBoard[] | null; // Only populated for the Host or Prompt Giver during PLAYING
 }
 
 export interface PublicRoomState {
